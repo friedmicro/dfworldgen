@@ -1,0 +1,19 @@
+# Large DF/DFHack binary archives (fetch via fetch-deps.sh) — 41MB, kept out of git
+df.tar.bz2
+dfhack.tar.bz2
+downloads/
+# Generated world output / pool
+pool/
+out/
+*.bmp
+region*
+# Editor cruft
+*.swp
+.DS_Store
+__pycache__/
+*.pyc
+
+.letta
+
+# npm deps (installed by npm ci in ci.sh)
+node_modules/

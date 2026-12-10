@@ -1,0 +1,7 @@
+{
+  "name": "dfworldgen-catalog-webui",
+  "private": true,
+  "dependencies": {
+    "jquery": "4.1.0"
+  }
+}
