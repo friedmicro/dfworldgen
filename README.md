@@ -15,4 +15,3 @@ I like Dwarf Fortress and a world can take hours to generate only to be opened a
 
 ## How to run\install
 Modify the presets as you see fit and then make any changes you need to the `Dockerfile` to run. Pass into the parameters as defined in the script and you get a world generator. For the catalog can run it with `go build .` or by modifying the `Dockerfile` to suit your needs and have it point to a directory of worlds.
->>>>>>> 4a6e851 (Add LICENSE and README.)
