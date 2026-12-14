@@ -8,6 +8,7 @@ const $dtitle = $('#dtitle');
 const $dbody = $('#dbody');
 let WORLDS = [];
 let AGE = 'all';
+let LOAD_ERROR = null;
 
 function n(v){ return (v===null||v===undefined)?'—':v; }
 
@@ -32,10 +33,18 @@ function message(text){
 
 async function load(){
   try {
-    const r = await fetch('/list'); const d = await r.json();
-    WORLDS = d.worlds || [];
-  } catch(e){ WORLDS = []; }
-  $stat.text(WORLDS.length + ' worlds');
+    const r = await fetch('/list');
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if(!Array.isArray(d.worlds)) throw new Error('unexpected /list response');
+    WORLDS = d.worlds;
+    LOAD_ERROR = null;
+  } catch(e){
+    WORLDS = [];
+    LOAD_ERROR = (e && e.message) ? e.message : 'request failed';
+  }
+  $stat.text(LOAD_ERROR ? 'failed to load the world list: ' + LOAD_ERROR
+                        : WORLDS.length + ' worlds');
   buildTabs();
   render();
 }
@@ -47,7 +56,7 @@ function buildTabs(){
     return String(a).localeCompare(String(b));
   });
   if(AGE!=='all' && !ages.includes(AGE)) AGE='all';
-  const opts = [['all','all ages']].concat(ages.map(a=>[a, a?('age '+a):'legacy']));
+  const opts = [['all','all ages']].concat(ages.map(a=>[a, 'age '+a]));
   $tabs.empty();
   for(const [val,label] of opts){
     const cnt = val==='all'?WORLDS.length:WORLDS.filter(w=>(w.age||'')===val).length;
@@ -114,7 +123,11 @@ function actions(slug){
       $msg.text('deleting…');
       try {
         const r = await fetch('/delete?slug='+q, {method:'POST'});
-        if(r.ok){ $msg.text('✓ deleted'); load(); }
+        if(r.ok){
+          $msg.text('✓ deleted');
+          load();
+          closeOverlay();
+        }
         else { $msg.text('failed: '+r.status); }
       } catch(e){ $msg.text('failed'); }
     });
@@ -177,6 +190,8 @@ async function openWorld(slug){
   const byRace = pop.by_race||{};
   const types = sites.types||{};
   const civs = c.civs||[];
+  const world = WORLDS.find(w => w.slug === slug);
+  const hasMap = !world || world.has_map !== false;
 
   $dbody.empty().append(
     actions(slug),
@@ -185,9 +200,11 @@ async function openWorld(slug){
       'end year':n(p.end_year),'df version':n(p.df_version),'site cap':n(p.site_cap),
       'seed':n(s.seed),'history seed':n(s.history_seed),'name seed':n(s.name_seed),'creature seed':n(s.creature_seed)
     })),
-    sect('World Map', $('<img>', {
-      class: 'mapimg', src: '/map?slug='+encodeURIComponent(slug), alt: 'world map', loading: 'lazy',
-    })),
+    sect('World Map', hasMap
+      ? $('<img>', {
+          class: 'mapimg', src: '/map?slug='+encodeURIComponent(slug), alt: 'world map', loading: 'lazy',
+        })
+      : message('no map for this world.')),
     sect('Population & Sites',
       kv({'world population':n(pop.world),'site count':n(sites.count),'site cap':n(p.site_cap)}),
       Object.keys(byRace).length ? populationTable(byRace) : null,

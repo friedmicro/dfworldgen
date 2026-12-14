@@ -14,6 +14,11 @@ fi
 count=0
 for d in "$DATA_DIR"/*/; do
   [ -d "$d" ] || continue
+  name="${d%/}"
+  name="${name##*/}"
+  case "$name" in
+    .*|*.tmp|*.old) continue ;;
+  esac
   if [ -f "${d}catalog.json" ]; then
     count=$((count+1))
   fi

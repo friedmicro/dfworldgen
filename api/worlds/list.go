@@ -11,6 +11,20 @@ import (
 
 type worldEntry struct{ age, slug, ageDir string }
 
+type World struct {
+	Age        string `json:"age"`
+	Civs       int    `json:"civs"`
+	Dimensions string `json:"dimensions"`
+	EndYear    *int   `json:"end_year"`
+	HasLegends bool   `json:"has_legends"`
+	HasMap     bool   `json:"has_map"`
+	Population *int   `json:"population"`
+	Preset     string `json:"preset"`
+	Sites      *int   `json:"sites"`
+	Slug       string `json:"slug"`
+	WorldName  string `json:"world_name"`
+}
+
 type catalog struct {
 	Schema    string `json:"schema"`
 	WorldName string `json:"world_name"`
@@ -48,14 +62,14 @@ func dataDir() string {
 	return "/data"
 }
 
-func List() []map[string]interface{} {
+func List() ([]World, error) {
 	entries, err := findWorlds(dataDir())
 	if err != nil {
-		return []map[string]interface{}{}
+		return nil, err
 	}
 	worlds := loadWorlds(entries)
 	sortWorlds(worlds)
-	return worlds
+	return worlds, nil
 }
 
 func findWorlds(dir string) ([]worldEntry, error) {
@@ -65,7 +79,7 @@ func findWorlds(dir string) ([]worldEntry, error) {
 	}
 	var entries []worldEntry
 	for _, a := range ages {
-		if !a.IsDir() {
+		if !a.IsDir() || isTransientName(a.Name()) {
 			continue
 		}
 		age := a.Name()
@@ -75,7 +89,7 @@ func findWorlds(dir string) ([]worldEntry, error) {
 			continue
 		}
 		for _, e := range worlds {
-			if !e.IsDir() {
+			if !e.IsDir() || isTransientName(e.Name()) {
 				continue
 			}
 			entries = append(entries, worldEntry{age: age, slug: e.Name(), ageDir: ageDir})
@@ -84,9 +98,9 @@ func findWorlds(dir string) ([]worldEntry, error) {
 	return entries, nil
 }
 
-func loadWorlds(entries []worldEntry) []map[string]interface{} {
+func loadWorlds(entries []worldEntry) []World {
 	const workers = 20
-	out := make([]map[string]interface{}, len(entries))
+	out := make([]*World, len(entries))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, workers)
 	for i, e := range entries {
@@ -100,16 +114,16 @@ func loadWorlds(entries []worldEntry) []map[string]interface{} {
 	}
 	wg.Wait()
 
-	compact := out[:0]
+	worlds := []World{}
 	for _, w := range out {
 		if w != nil {
-			compact = append(compact, w)
+			worlds = append(worlds, *w)
 		}
 	}
-	return compact
+	return worlds
 }
 
-func loadWorld(e worldEntry) map[string]interface{} {
+func loadWorld(e worldEntry) *World {
 	data, err := os.ReadFile(filepath.Join(e.ageDir, e.slug, "catalog.json"))
 	if err != nil {
 		return nil
@@ -118,32 +132,31 @@ func loadWorld(e worldEntry) map[string]interface{} {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil
 	}
-	return map[string]interface{}{
-		"slug":        e.slug,
-		"age":         e.age,
-		"world_name":  c.WorldName,
-		"preset":      c.Params.PresetTitle,
-		"dimensions":  c.Params.Dimensions,
-		"end_year":    c.Params.EndYear,
-		"sites":       c.Sites.Count,
-		"civs":        len(c.Civs),
-		"population":  c.Population.World,
-		"has_legends": hasLegends(e.ageDir, e.slug),
-		"has_map":     hasMap(e.ageDir, e.slug),
+	return &World{
+		Slug:       e.slug,
+		Age:        e.age,
+		WorldName:  c.WorldName,
+		Preset:     c.Params.PresetTitle,
+		Dimensions: c.Params.Dimensions,
+		EndYear:    c.Params.EndYear,
+		Sites:      c.Sites.Count,
+		Civs:       len(c.Civs),
+		Population: c.Population.World,
+		HasLegends: hasLegends(e.ageDir, e.slug),
+		HasMap:     hasMap(e.ageDir, e.slug),
 	}
 }
 
-func sortWorlds(worlds []map[string]interface{}) {
+func sortWorlds(worlds []World) {
 	sort.Slice(worlds, func(i, j int) bool {
-		ai, aj := stringVal(worlds[i]["age"]), stringVal(worlds[j]["age"])
-		if ai != aj {
-			return ageLess(ai, aj)
+		a, b := worlds[i], worlds[j]
+		if a.Age != b.Age {
+			return ageLess(a.Age, b.Age)
 		}
-		pi, pj := intVal(worlds[i]["population"]), intVal(worlds[j]["population"])
-		if pi != pj {
-			return pi > pj
+		if pa, pb := intVal(a.Population), intVal(b.Population); pa != pb {
+			return pa > pb
 		}
-		return stringVal(worlds[i]["world_name"]) < stringVal(worlds[j]["world_name"])
+		return a.WorldName < b.WorldName
 	})
 }
 
@@ -170,16 +183,9 @@ func hasMap(dir, slug string) bool {
 	return ok
 }
 
-func intVal(v interface{}) int {
-	if n, ok := v.(*int); ok && n != nil {
+func intVal(n *int) int {
+	if n != nil {
 		return *n
 	}
 	return 0
-}
-
-func stringVal(v interface{}) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return ""
 }

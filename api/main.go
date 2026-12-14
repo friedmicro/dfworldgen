@@ -1,27 +1,20 @@
 package main
 
 import (
-	_ "embed"
+	"embed"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
-	"dfworldgencatalog/api/state"
-	"dfworldgencatalog/api/worlds"
+	"dfworldgen-catalog/state"
+	"dfworldgen-catalog/worlds"
 )
 
-//go:embed webui/index.html
-var webui []byte
-
-//go:embed webui/main.css
-var webuiCSS []byte
-
-//go:embed webui/main.js
-var webuiJS []byte
-
-//go:embed webui/node_modules/jquery/dist/jquery.min.js
-var jqueryJS []byte
+//go:embed webui
+var webui embed.FS
 
 func writeJSON(w http.ResponseWriter, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -39,13 +32,13 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	case "/", "/list":
 		handleList(w, r)
 	case "/ui":
-		serveUI(w, r)
+		serveAsset(w, "webui/index.html", "text/html; charset=utf-8")
 	case "/main.css":
-		serveAsset(w, "text/css; charset=utf-8", webuiCSS)
+		serveAsset(w, "webui/main.css", "text/css; charset=utf-8")
 	case "/main.js":
-		serveAsset(w, "text/javascript; charset=utf-8", webuiJS)
+		serveAsset(w, "webui/main.js", "text/javascript; charset=utf-8")
 	case "/node_modules/jquery/dist/jquery.min.js":
-		serveAsset(w, "text/javascript; charset=utf-8", jqueryJS)
+		serveAsset(w, "webui/node_modules/jquery/dist/jquery.min.js", "text/javascript; charset=utf-8")
 	case "/world":
 		handleWorld(w, r)
 	case "/map":
@@ -56,22 +49,35 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		handleSelect(w, r)
 	case "/delete":
 		handleDelete(w, r)
+	case "/healthz":
+		writeJSON(w, map[string]bool{"ok": true})
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
 }
 
-func handleList(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/" && strings.Contains(r.Header.Get("Accept"), "text/html") {
-		serveUI(w, r)
+func serveAsset(w http.ResponseWriter, name, contentType string) {
+	data, err := webui.ReadFile(name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, name+" is not bundled (run npm ci in api/webui and rebuild)")
 		return
 	}
-	writeJSON(w, map[string]interface{}{"worlds": worlds.List()})
-}
-
-func serveAsset(w http.ResponseWriter, contentType string, data []byte) {
 	w.Header().Set("Content-Type", contentType)
 	w.Write(data)
+}
+
+func handleList(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		serveAsset(w, "webui/index.html", "text/html; charset=utf-8")
+		return
+	}
+	list, err := worlds.List()
+	if err != nil {
+		log.Printf("list: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to read the world pool")
+		return
+	}
+	writeJSON(w, map[string]interface{}{"worlds": list})
 }
 
 func worldFromQuery(w http.ResponseWriter, r *http.Request, notFound string) (slug, wd string, ok bool) {
@@ -80,11 +86,11 @@ func worldFromQuery(w http.ResponseWriter, r *http.Request, notFound string) (sl
 		writeError(w, http.StatusBadRequest, "missing ?slug=<slug>-<seed>")
 		return "", "", false
 	}
-	if strings.ContainsAny(slug, "/\\.") {
+	if !worlds.ValidName(slug) {
 		writeError(w, http.StatusBadRequest, "invalid slug")
 		return "", "", false
 	}
-	wd, _, ok = worlds.Resolve(slug)
+	wd, ok = worlds.Resolve(slug)
 	if !ok {
 		writeError(w, http.StatusNotFound, notFound)
 		return "", "", false
@@ -141,12 +147,13 @@ func handleSelect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := r.URL.Query().Get("slug")
-	if !worlds.ValidSlug(slug) {
+	if _, ok := worlds.Resolve(slug); !ok {
 		writeError(w, http.StatusNotFound, "unknown world (no catalog.json for that slug)")
 		return
 	}
 	if err := state.SelectWorld(slug); err != nil {
-		writeError(w, http.StatusBadGateway, "failed to record selection: "+err.Error())
+		log.Printf("select %s: %v", slug, err)
+		writeError(w, http.StatusBadGateway, "failed to record selection")
 		return
 	}
 	writeJSON(w, map[string]string{"selected_world": slug})
@@ -158,29 +165,17 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := r.URL.Query().Get("slug")
-	if !worlds.ValidSlug(slug) {
+	wd, ok := worlds.Resolve(slug)
+	if !ok {
 		writeError(w, http.StatusNotFound, "unknown world")
 		return
 	}
-	wd, _, ok := worlds.Resolve(slug)
-	if !ok {
-		writeError(w, http.StatusNotFound, "world not found")
-		return
-	}
 	if err := worlds.Delete(wd); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete: "+err.Error())
+		log.Printf("delete %s: %v", slug, err)
+		writeError(w, http.StatusInternalServerError, "failed to delete")
 		return
 	}
 	writeJSON(w, map[string]string{"deleted": slug})
-}
-
-func healthz(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]bool{"ok": true})
-}
-
-func serveUI(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(webui)
 }
 
 func main() {
@@ -188,10 +183,10 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
-	http.HandleFunc("/world", handler)
-	http.HandleFunc("/map", handler)
-	http.HandleFunc("/list", handler)
-	http.HandleFunc("/", handler)
-	http.HandleFunc("/healthz", healthz)
-	http.ListenAndServe(addr, nil)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           http.HandlerFunc(handler),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }

@@ -20,9 +20,9 @@ func url() string {
 }
 
 func SelectWorld(slug string) error {
-	body, _ := json.Marshal(map[string]json.RawMessage{
-		"state_key":   json.RawMessage(`"selected_world"`),
-		"state_value": mustJSON(slug),
+	body, _ := json.Marshal(map[string]string{
+		"state_key":   "selected_world",
+		"state_value": slug,
 	})
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(url(), "/")+"/", bytes.NewReader(body))
 	if err != nil {
@@ -38,9 +38,4 @@ func SelectWorld(slug string) error {
 		return fmt.Errorf("automation-state status %d", resp.StatusCode)
 	}
 	return nil
-}
-
-func mustJSON(v interface{}) json.RawMessage {
-	b, _ := json.Marshal(v)
-	return b
 }

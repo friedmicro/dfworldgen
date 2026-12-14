@@ -13,7 +13,7 @@ LIST_HEADER_RE = re.compile(r"^\s+(?P<title>[A-Za-z -]+?)\s+List\s*$")
 FIGURE_RE = re.compile(r"^\s+\[\*\*?\]\s+(?P<body>.+)$")
 FIGURE_META_RE = re.compile(
     r"^(?P<name>.+?)\s+\(b\.\s*(?P<birth>[0-9?]+)"
-    r"(?:\s+d\.\s*(?P<death>[0-9]+))?"
+    r"(?:,?\s+d\.\s*(?P<death>[0-9]+))?"
     r"(?:,\s*Reign Began:\s*(?P<reign>[0-9]+))?\)"
     r"(?:,\s*(?P<rest>.*))?$"
 )
@@ -48,7 +48,7 @@ def parse_params(world_dir):
     if not path:
         return params
     text = read_text(path)
-    m = re.search(r"Created in DF ([0-9.]+)\.", text)
+    m = re.search(r"Created in DF v?([0-9.]+)\.", text)
     if m:
         params["df_version"] = m.group(1)
     for tag, val in re.findall(r"\[([A-Z_]+):([^\]]*)\]", text):
@@ -223,11 +223,11 @@ def parse_sites(world_dir):
             if m:
                 site_count += 1
                 cur_site = parse_site(m.group("n"), m.group("body"))
-                out["site_types"][cur_site["kind"]] = (
-                    out["site_types"].get(cur_site["kind"], 0) + 1
-                )
+                kind = cur_site["kind"] or "unknown"
+                cur_site["kind"] = kind
+                out["site_types"][kind] = out["site_types"].get(kind, 0) + 1
                 # keep only "interesting" (non-cave) sites in the high-level digest
-                if cur_site["kind"] not in ("cave",):
+                if kind not in ("cave",):
                     out["notable_sites"].append(cur_site)
                 continue
             # detail line (population / owner / creatures) — skip for high-level catalog
@@ -326,6 +326,9 @@ def main(argv):
         print("usage: parse_world.py <world_dir> [--write]", file=sys.stderr)
         return 2
     world_dir = args[0]
+    if not os.path.isdir(world_dir):
+        print(f"parse_world.py: {world_dir}: no such directory", file=sys.stderr)
+        return 2
     catalog = build_catalog(world_dir)
     text = json.dumps(catalog, indent=2, ensure_ascii=False)
     if write:

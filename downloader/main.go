@@ -4,15 +4,25 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 )
 
 const (
 	stateURL   = "http://state.serpents.friedmicro-lab.org"
 	catalogURL = "http://dfworldgen.ai.lucia.friedmicro-lab.org"
+)
+
+var (
+	stateClient   = &http.Client{Timeout: 30 * time.Second}
+	catalogClient = &http.Client{
+		Transport: &http.Transport{ResponseHeaderTimeout: 30 * time.Second},
+	}
 )
 
 func main() {
@@ -37,11 +47,15 @@ func main() {
 }
 
 func getSelectedWorld() (string, error) {
-	resp, err := http.Get(stateURL)
+	resp, err := stateClient.Get(stateURL)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("automation-state returned status %d", resp.StatusCode)
+	}
 
 	var states map[string]json.RawMessage
 	if err := json.NewDecoder(resp.Body).Decode(&states); err != nil {
@@ -60,8 +74,8 @@ func getSelectedWorld() (string, error) {
 }
 
 func downloadWorld(slug string) error {
-	url := fmt.Sprintf("%s/save?slug=%s", catalogURL, slug)
-	resp, err := http.Get(url)
+	saveURL := fmt.Sprintf("%s/save?slug=%s", catalogURL, url.QueryEscape(slug))
+	resp, err := catalogClient.Get(saveURL)
 	if err != nil {
 		return err
 	}
@@ -77,17 +91,45 @@ func downloadWorld(slug string) error {
 	}
 	saveRoot := filepath.Join(dfRoot, "save")
 
-	os.RemoveAll(saveRoot)
-	os.MkdirAll(dfRoot, 0755)
+	if err := os.MkdirAll(dfRoot, 0755); err != nil {
+		return fmt.Errorf("create %s: %w", dfRoot, err)
+	}
 
-	cmd := exec.Command("tar", "-xzf", "-", "-C", dfRoot)
-	cmd.Stdin = resp.Body
+	stage := filepath.Join(dfRoot, ".download-tmp")
+	if err := os.RemoveAll(stage); err != nil {
+		return fmt.Errorf("clear %s: %w", stage, err)
+	}
+	if err := os.MkdirAll(stage, 0755); err != nil {
+		return fmt.Errorf("create %s: %w", stage, err)
+	}
+	defer os.RemoveAll(stage)
+
+	if err := extractTarGz(resp.Body, stage); err != nil {
+		return err
+	}
+	staged := filepath.Join(stage, "save")
+	if fi, err := os.Stat(staged); err != nil || !fi.IsDir() {
+		return fmt.Errorf("archive did not contain a save/ directory (extracted into %s)", stage)
+	}
+
+	if err := os.RemoveAll(saveRoot); err != nil {
+		return fmt.Errorf("remove %s: %w", saveRoot, err)
+	}
+	if err := os.Rename(staged, saveRoot); err != nil {
+		return fmt.Errorf("install save: %w", err)
+	}
+
+	return nil
+}
+
+func extractTarGz(r io.Reader, dir string) error {
+	cmd := exec.Command("tar", "-xzf", "-", "-C", dir)
+	cmd.Stdin = r
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("extract failed: %v: %s", err, stderr.String())
 	}
-
 	return nil
 }

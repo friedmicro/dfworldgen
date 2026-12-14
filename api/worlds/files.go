@@ -6,33 +6,42 @@ import (
 	"strings"
 )
 
-func Resolve(slug string) (worldDir, age string, ok bool) {
+func isTransientName(name string) bool {
+	return strings.HasPrefix(name, ".") ||
+		strings.HasSuffix(name, ".tmp") ||
+		strings.HasSuffix(name, ".old")
+}
+
+func ValidName(slug string) bool {
+	return slug != "" && !strings.ContainsAny(slug, "/\\.")
+}
+
+func Resolve(slug string) (worldDir string, ok bool) {
+	if !ValidName(slug) {
+		return "", false
+	}
 	root := dataDir()
-	if fi, err := os.Stat(filepath.Join(root, slug, "catalog.json")); err == nil && !fi.IsDir() {
-		return filepath.Join(root, slug), "", true
+	if fi, err := os.Stat(filepath.Join(root, slug, "catalog.json")); isCatalog(fi, err) {
+		return filepath.Join(root, slug), true
 	}
 	ages, err := os.ReadDir(root)
 	if err != nil {
-		return "", "", false
+		return "", false
 	}
 	for _, a := range ages {
-		if !a.IsDir() {
+		if !a.IsDir() || isTransientName(a.Name()) {
 			continue
 		}
 		wd := filepath.Join(root, a.Name(), slug)
-		if fi, err := os.Stat(filepath.Join(wd, "catalog.json")); err == nil && !fi.IsDir() {
-			return wd, a.Name(), true
+		if fi, err := os.Stat(filepath.Join(wd, "catalog.json")); isCatalog(fi, err) {
+			return wd, true
 		}
 	}
-	return "", "", false
+	return "", false
 }
 
-func ValidSlug(slug string) bool {
-	if slug == "" || strings.ContainsAny(slug, "/\\.") {
-		return false
-	}
-	_, _, ok := Resolve(slug)
-	return ok
+func isCatalog(fi os.FileInfo, err error) bool {
+	return err == nil && !fi.IsDir() && fi.Size() > 0
 }
 
 func Catalog(wd string) ([]byte, error) {

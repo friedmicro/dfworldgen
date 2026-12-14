@@ -8,20 +8,29 @@ set -eu
 DATA_DIR="${DATA_DIR:-/data}"
 AGES="${AGES:-50 100 250 500 1000}"
 POOL_TARGET="${POOL_TARGET:-30}"
-
-export DISPLAY=${DISPLAY:-:99}
+SAVE_ROOT="/root/.local/share/Bay 12 Games/Dwarf Fortress/save"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
-XPID=$!
-i=0
-while [ "$i" -lt 30 ]; do
-  if xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then break; fi
-  i=$((i+1)); sleep 0.2
-done
-echo "[render] xvfb ready on $DISPLAY (pid $XPID)"
+# Find the binary as it's not in the path
+DF_BIN=""
+[ -x /app/dwarfort ] && DF_BIN=/app/dwarfort
+if [ -z "$DF_BIN" ]; then
+  for n in dwarfort dwarffortress; do
+    DF_BIN="$(command -v "$n" 2>/dev/null || true)"
+    [ -n "$DF_BIN" ] && break
+  done
+fi
+if [ -z "$DF_BIN" ]; then
+  DF_BIN="$(find /app -maxdepth 4 -type f \( -name dwarfort -o -name dwarffortress \) 2>/dev/null | head -1)"
+fi
+if [ -z "$DF_BIN" ]; then
+  echo "[render] FATAL: DF binary not found (tried /app/dwarfort, dwarfort, dwarffortress)" >&2
+  find /app -maxdepth 3 -type f -executable 2>/dev/null >&2 || true
+  exit 1
+fi
+echo "[render] using DF binary: $DF_BIN"
 
 # Handle custom presets
 mkdir -p /app/prefs
@@ -48,24 +57,6 @@ for AGE in $AGES; do
   find /app -type d -name "region*" -not -path "/app/data/*" -exec rm -rf {} + 2>/dev/null || true
   find /app -type f -name "region*" -not -path "/app/data/*" -delete 2>/dev/null || true
   set +e
-  # Find the binary as it's not in the path
-  DF_BIN=""
-  [ -x /app/dwarfort ] && DF_BIN=/app/dwarfort
-  if [ -z "$DF_BIN" ]; then
-    for n in dwarfort dwarffortress; do
-      DF_BIN="$(command -v "$n" 2>/dev/null || true)"
-      [ -n "$DF_BIN" ] && break
-    done
-  fi
-  if [ -z "$DF_BIN" ]; then
-    DF_BIN="$(find /app -maxdepth 4 -type f \( -name dwarfort -o -name dwarffortress \) 2>/dev/null | head -1)"
-  fi
-  if [ -z "$DF_BIN" ]; then
-    echo "[render] FATAL: DF binary not found (tried /app/dwarfort, dwarfort, dwarffortress)" >&2
-    find /app -maxdepth 3 -type f -executable 2>/dev/null >&2 || true
-    continue
-  fi
-  echo "[render] using DF binary: $DF_BIN"
   "$DF_BIN" -gen 1 RANDOM "$AGE_PRESET" >/tmp/gen.log 2>&1
   GEN_CODE=$?
   set -e
@@ -82,7 +73,6 @@ for AGE in $AGES; do
 
   # Wait for the save binary to finish writing. We have to wait on the binary to close
   # as the logs will log this potentially minutes before the full world is on disk.
-  SAVE_ROOT="/root/.local/share/Bay 12 Games/Dwarf Fortress/save"
   WD="$(ls "$SAVE_ROOT"/*/world.dat 2>/dev/null | head -1)"
   if [ -n "$WD" ]; then
     prev=""; stable=0
@@ -101,15 +91,6 @@ for AGE in $AGES; do
   else
     echo "[render] WARN: no world.dat found under $SAVE_ROOT; proceeding" >&2
   fi
-  sleep 60
-
-  # Logging for if anything breaks
-  echo "[render] === full /app tree before copy to network (age $AGE) ===" >&2
-  find /app | sort >&2
-  echo "[render] === end tree ===" >&2
-  echo "[render] === full /root tree (age $AGE) ===" >&2
-  find /root 2>/dev/null | sort >&2
-  echo "[render] === end /root tree ===" >&2
 
   # Copy to data location
   rm -rf "$WORK/world"; mkdir -p "$WORK/world"
@@ -118,7 +99,6 @@ for AGE in $AGES; do
   for f in /app/region*.txt; do [ -e "$f" ] && cp -f "$f" "$WORK/world/" 2>/dev/null || true; done
 
   # Copy the save
-  SAVE_ROOT="/root/.local/share/Bay 12 Games/Dwarf Fortress/save"
   if [ -d "$SAVE_ROOT" ]; then
     mkdir -p "$WORK/world/save"
     cp -r "$SAVE_ROOT"/* "$WORK/world/save/" 2>/dev/null
@@ -154,22 +134,19 @@ for AGE in $AGES; do
   # readable information for our services.
   python3 /usr/local/bin/parse_world.py "$WORK/world" --write
 
-  SLUG="$(python3 - "$WORK/world/catalog.json" <<'PY'
+  CATALOG_INFO="$(python3 - "$WORK/world/catalog.json" <<'PY'
 import json, re, sys
-cat = json.load(open(sys.argv[1], encoding="utf-8"))
-name = cat.get("world_name") or "world"
-slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "world"
-print(slug)
-PY
-  )"
-
-  ACTUAL_SEED="$(python3 - "$WORK/world/catalog.json" <<'PY'
-import json, sys
-cat = json.load(open(sys.argv[1], encoding="utf-8"))
-s = (cat.get("seeds") or {}).get("seed")
+c = json.load(open(sys.argv[1], encoding="utf-8"))
+name = c.get("world_name") or "world"
+print(re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "world")
+s = (c.get("seeds") or {}).get("seed")
 print(s if s is not None else "")
+print("[render] world=%s sites=%s civs=%s pop=%s" % (c["world_name"], c["sites"]["count"], len(c["civs"]), c["population"]["world"]))
 PY
   )"
+  { read -r SLUG; read -r ACTUAL_SEED; read -r SUMMARY; } <<EOF
+$CATALOG_INFO
+EOF
   [ -z "$ACTUAL_SEED" ] && ACTUAL_SEED="$(date +%s)"
   DEST="$AGE_DIR/${SLUG}-${ACTUAL_SEED}"
 
@@ -186,7 +163,7 @@ PY
   mv "$DEST.tmp" "$DEST"
   rm -rf "$DEST.old"
   echo "[render] wrote $DEST"
-  cat "$DEST/catalog.json" | python3 -c 'import json,sys; c=json.load(sys.stdin); print("[render] world=%s sites=%s civs=%s pop=%s"%(c["world_name"],c["sites"]["count"],len(c["civs"]),c["population"]["world"]))'
+  echo "$SUMMARY"
 done
 
 echo "[render] all ages processed: $AGES"
